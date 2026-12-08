@@ -16,6 +16,19 @@ echo "▸ 编译（release）…"
 cd "$ROOT"
 swift build -c release --disable-sandbox
 
+# 通用二进制：本机是 arm64 时再补一份 x86_64，lipo 合成。
+# UNIVERSAL=0 可跳过（只用本机架构，构建更快）。
+SLICES=("$ROOT/.build/release/MouseIncMac")
+if [ "${UNIVERSAL:-1}" = "1" ] && [ "$(uname -m)" = "arm64" ]; then
+  echo "▸ 编译 x86_64（Intel 兼容）…"
+  if swift build -c release --triple x86_64-apple-macosx13.0 \
+       --scratch-path "$ROOT/.build-x86" --disable-sandbox >/dev/null 2>&1; then
+    SLICES+=("$ROOT/.build-x86/x86_64-apple-macosx/release/MouseIncMac")
+  else
+    echo "  ⚠️  x86_64 编译失败，只打包 arm64"
+  fi
+fi
+
 OLD_HASH=""
 if [ -d "$APP" ]; then
   OLD_HASH=$(codesign -dv --verbose=4 "$APP" 2>&1 | awk -F= '/^CDHash=/{print $2}')
@@ -24,7 +37,13 @@ fi
 echo "▸ 组装 app bundle…"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources/web"
-cp "$ROOT/.build/release/MouseIncMac" "$APP/Contents/MacOS/MouseIncMac"
+if [ "${#SLICES[@]}" -gt 1 ]; then
+  lipo -create "${SLICES[@]}" -output "$APP/Contents/MacOS/MouseIncMac"
+else
+  cp "${SLICES[0]}" "$APP/Contents/MacOS/MouseIncMac"
+fi
+chmod +x "$APP/Contents/MacOS/MouseIncMac"
+echo "  架构: $(lipo -archs "$APP/Contents/MacOS/MouseIncMac" 2>/dev/null || echo unknown)"
 cp "$ROOT/Resources/Info.plist" "$APP/Contents/Info.plist"
 printf 'APPL????' > "$APP/Contents/PkgInfo"
 
@@ -34,7 +53,8 @@ cp -R "$WEB_SRC"/. "$APP/Contents/Resources/web/"
 # 图标（有就用）
 if [ -f "$ROOT/Resources/AppIcon.icns" ]; then
   cp "$ROOT/Resources/AppIcon.icns" "$APP/Contents/Resources/AppIcon.icns"
-  /usr/libexec/PlistBuddy -c "Add :CFBundleIconFile string AppIcon" "$APP/Contents/Info.plist" >/dev/null 2>&1 || true
+  /usr/libexec/PlistBuddy -c "Set :CFBundleIconFile AppIcon" "$APP/Contents/Info.plist" >/dev/null 2>&1 \
+    || /usr/libexec/PlistBuddy -c "Add :CFBundleIconFile string AppIcon" "$APP/Contents/Info.plist" >/dev/null 2>&1 || true
 fi
 
 echo "▸ ad-hoc 签名…"

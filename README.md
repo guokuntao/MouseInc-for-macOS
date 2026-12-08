@@ -20,7 +20,8 @@
 - [截图](#截图)
 - [功能特性](#功能特性)
 - [支持矩阵](#支持矩阵)
-- [快速开始](#快速开始)
+- [安装（安装包）](#安装安装包)
+- [从源码构建](#从源码构建)
 - [使用指南](#使用指南)
 - [配置与协议](#配置与协议)
 - [动作参考](#动作参考)
@@ -113,7 +114,43 @@
 
 ---
 
-## 快速开始
+## 安装（安装包）
+
+不想自己编译，直接下载打包好的安装包：
+
+👉 **[下载最新版](https://github.com/guokuntao/MouseInc-for-macOS/releases/latest)**（`MouseInc-3.0.0.dmg` / `.pkg`）
+
+安装包是 **通用二进制**（Apple Silicon + Intel），最低支持 macOS 13 Ventura。
+
+### DMG（推荐）
+
+1. 双击 `MouseInc-3.0.0.dmg` 挂载。
+2. 把 `MouseInc` 拖进「应用程序」；或双击 `安装到应用程序.command` 一键安装（会自动复制、去除隔离属性并启动）。
+3. 打开「应用程序」，**右键 → 打开** MouseInc，弹窗里再点「打开」。
+4. 按提示授予辅助功能权限（见 [授予权限](#4-授予权限)）。
+
+### PKG
+
+双击 `MouseInc-3.0.0.pkg` 按向导安装到 `/Applications`。因为未做 Apple 公证，若提示「无法验证开发者」，到 **系统设置 → 隐私与安全性** 底部点「仍要打开」。
+
+### 首次打开被拦下？
+
+本项目使用 **ad-hoc 签名**（没有 Apple Developer ID，也未公证），macOS 默认会阻止首次运行：
+
+- 优先用 **右键 → 打开**，这是最省事的方式。
+- 如果提示「**已损坏，无法打开**」，说明被加上了隔离属性，执行：
+
+  ```bash
+  sudo xattr -rd com.apple.quarantine /Applications/MouseInc.app
+  ```
+
+  然后再打开。
+
+> 自己用没问题，但不适合直接分发给不熟悉的用户——他们看到的是「已损坏」。要正式分发需购买 Developer ID 并做公证（notarization）。
+
+---
+
+## 从源码构建
 
 ### 环境要求
 
@@ -153,11 +190,32 @@ chmod +x scripts/build_app.sh
 脚本会：
 
 1. `swift build -c release`
-2. 组装 `build/MouseInc.app`
-3. 把 `repo/dist` 复制进 `Contents/Resources/web`
-4. 执行 ad-hoc 签名
+2. 若在 Apple Silicon 上，再编译一份 `x86_64`，用 `lipo` 合成 **通用二进制**（`UNIVERSAL=0` 可跳过，构建更快）
+3. 组装 `build/MouseInc.app`，复制 `Resources/Info.plist` 与 `AppIcon.icns`
+4. 把 `repo/dist` 复制进 `Contents/Resources/web`
+5. 执行 ad-hoc 签名
 
-### 3. 安装并启动
+图标由代码绘制，需要重新生成时：
+
+```bash
+./scripts/make_icon.sh        # 输出 Resources/AppIcon.icns
+```
+
+### 3. 打包安装包
+
+```bash
+./scripts/make_dmg.sh              # 同时产出 DMG + PKG
+./scripts/make_dmg.sh --no-pkg     # 只出 DMG
+```
+
+产物在 `MouseIncMac/dist/`：
+
+| 文件 | 说明 |
+| --- | --- |
+| `MouseInc-3.0.0.dmg` | 拖拽安装，内含 App、指向「应用程序」的快捷方式、安装说明、一键安装脚本 |
+| `MouseInc-3.0.0.pkg` | 组件包，安装到 `/Applications`，适合批量分发 |
+
+### 4. 安装并启动
 
 ```bash
 cp -R build/MouseInc.app /Applications/
@@ -166,7 +224,7 @@ open /Applications/MouseInc.app
 
 首次启动会自动打开设置界面，并提示授予辅助功能权限。
 
-### 4. 授予权限
+### 5. 授予权限
 
 打开：
 
@@ -577,7 +635,8 @@ npm run build
 MouseIncMac/
 ├── Package.swift
 ├── Resources/
-│   └── Info.plist
+│   ├── Info.plist
+│   └── AppIcon.icns          # 由 scripts/make_icon.sh 生成
 ├── screenshots/
 │   ├── gesture-list.png
 │   ├── gesture-settings.png
@@ -605,8 +664,11 @@ MouseIncMac/
 │   ├── SelfTest.swift
 │   └── Log.swift
 └── scripts/
-    ├── build_app.sh
-    └── ws_test.py
+    ├── build_app.sh          # 构建 .app（通用二进制）
+    ├── make_dmg.sh           # 打包 DMG + PKG
+    ├── make_icon.sh          # 生成 AppIcon.icns
+    ├── make_icon.swift       # 图标绘制（CoreGraphics）
+    └── ws_test.py            # WebSocket 协议回归测试
 ```
 
 ---
