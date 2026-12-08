@@ -1,0 +1,24 @@
+# macOS
+.DS_Store
+._*
+.LSOverride
+
+# Swift / SwiftPM
+.build/
+.swiftpm/
+MouseIncMac/build/
+*.xcodeproj
+*.xcworkspace
+*.xcuserstate
+
+# 前端
+repo/node_modules/
+repo/dist/
+
+# 上游仓库历史（避免嵌套 git 仓库）
+repo/.upstream-git/
+
+# 本地工作目录
+.workbuddy/
+.vscode/
+*.log
