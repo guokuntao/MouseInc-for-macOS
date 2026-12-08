@@ -31,6 +31,7 @@ final class ConfigStore {
             root = obj
             rawText = text
             migrateLegacyNamesLocked()
+            migrateAddDefaultGesturesLocked()
             lock.unlock()
             loaded = true
             Log.write("config loaded: \(fileURL.path) (\(text.count) bytes)")
@@ -100,6 +101,47 @@ final class ConfigStore {
             writeRaw()
         }
         Log.write("配置迁移：斜上窗口动作名称改为「窗口最大化」")
+    }
+
+    /// 默认配置的解析结果，迁移时用来取默认行
+    private static let parsedDefault: [String: Any] = {
+        guard let data = DefaultConfig.json.data(using: .utf8),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return [:] }
+        return obj
+    }()
+
+    /// 补齐新版内置手势（U 型刷新）。
+    /// 用 `MacGestureRev` 标记，只补一次：用户之后在界面里删掉，也不会每次启动又冒出来。
+    private func migrateAddDefaultGesturesLocked() {
+        let rev = (root["MacGestureRev"] as? Int) ?? 0
+        guard rev < 2 else { return }
+
+        let target = "DOWN-RIGHT-UP"
+        var list = root["MatchGlobal"] as? [[String: Any]] ?? []
+        if !list.contains(where: { ($0["Sign"] as? String)?.uppercased() == target }),
+           let defRow = (Self.parsedDefault["MatchGlobal"] as? [[String: Any]])?
+            .first(where: { ($0["Sign"] as? String)?.uppercased() == target }) {
+            // 插在「刷新」（UP-DOWN）后面，设置界面里两项挨着
+            let anchor = list.firstIndex { ($0["Sign"] as? String)?.uppercased() == "UP-DOWN" }
+            list.insert(defRow, at: anchor.map { $0 + 1 } ?? list.count)
+            root["MatchGlobal"] = list
+        }
+
+        var gestures = root["Gestures"] as? [[String: Any]] ?? []
+        if !gestures.contains(where: { ($0["Sign"] as? String)?.uppercased() == target }),
+           let defShape = (Self.parsedDefault["Gestures"] as? [[String: Any]])?
+            .first(where: { ($0["Sign"] as? String)?.uppercased() == target }) {
+            gestures.append(defShape)
+            root["Gestures"] = gestures
+        }
+
+        root["MacGestureRev"] = 2
+        if let data = try? JSONSerialization.data(withJSONObject: root, options: [.prettyPrinted, .sortedKeys]),
+           let text = String(data: data, encoding: .utf8) {
+            rawText = text
+            writeRaw()
+        }
+        Log.write("配置迁移：新增 U 型手势（下→右→上）→ 刷新页面")
     }
 
     // MARK: - 给设置界面的负载
@@ -405,6 +447,12 @@ enum DefaultConfig {
             500, 500, 500, 567, 500, 633, 500, 700, 500, 767, 500, 833,
             500, 900
         ] },
+        { "Sign": "DOWN-RIGHT-UP", "Data": [
+            100, 100, 100, 233, 100, 367, 100, 500, 100, 633, 100, 767,
+            100, 900, 233, 900, 367, 900, 500, 900, 633, 900, 767, 900,
+            900, 900, 900, 767, 900, 633, 900, 500, 900, 367, 900, 233,
+            900, 100
+        ] },
         { "Sign": "SQUARE", "Data": [
             100, 900, 100, 767, 100, 633, 100, 500, 100, 367, 100, 233,
             100, 100, 233, 100, 367, 100, 500, 100, 633, 100, 767, 100,
@@ -515,6 +563,7 @@ enum DefaultConfig {
         { "Valid": true, "Sign": "LEFT", "Name": "后退", "Actions": [["SendKeys", "Cmd+["]] },
         { "Valid": true, "Sign": "RIGHT", "Name": "前进", "Actions": [["SendKeys", "Cmd+]"]] },
         { "Valid": true, "Sign": "UP-DOWN", "Name": "刷新", "Actions": [["SendKeys", "Cmd+R"]] },
+        { "Valid": true, "Sign": "DOWN-RIGHT-UP", "Name": "刷新页面", "Actions": [["SendKeys", "Cmd+R"]] },
         { "Valid": true, "Sign": "DOWN-UP", "Name": "关闭标签", "Actions": [["SendKeys", "Cmd+W"]] },
         { "Valid": true, "Sign": "LEFT-RIGHT", "Name": "新建标签", "Actions": [["SendKeys", "Cmd+T"]] },
         { "Valid": true, "Sign": "UP-RIGHT", "Name": "最大化窗口", "Actions": [["Window", "Maximize"]] },

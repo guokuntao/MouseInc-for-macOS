@@ -115,7 +115,7 @@ enum SelfTest {
         let data = DefaultConfig.json.data(using: .utf8)!
         if let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
             expect("default cfg keys", String(obj.keys.count >= 20), "true")
-            expect("MatchGlobal count", String((obj["MatchGlobal"] as? [Any])?.count ?? 0), "34")
+            expect("MatchGlobal count", String((obj["MatchGlobal"] as? [Any])?.count ?? 0), "35")
             let preview = GesturePreview.map(for: obj)
             expect("preview has UP", String(preview["UP"]?.hasPrefix("data:image/svg+xml;base64,") ?? false), "true")
             expect("preview placeholder", String(preview["placeholder"] != nil), "true")
@@ -143,14 +143,39 @@ enum SelfTest {
 
             // 默认配置里的 Gestures 能被形状匹配器直接吃下
             let parsed = GestureShape.templates(from: obj["Gestures"] as? [[String: Any]] ?? [])
-            expect("default shape templates", String(parsed.count), "35")
+            expect("default shape templates", String(parsed.count), "36")
             let signs = parsed.map(\.sign)
             for required in ["\\ UP", "\\ DOWN", "/ UP", "/ DOWN", "LEFT-UP", "RIGHT-DOWN",
-                             "UP-RIGHT-UP", "DOWN-RIGHT-DOWN", "SQUARE", "SQUARE 2",
+                             "UP-RIGHT-UP", "DOWN-RIGHT-UP", "DOWN-RIGHT-DOWN", "SQUARE", "SQUARE 2",
                              "M", "W", "C", "O", "P", "R", "B", "h", "N", "Z"] {
                 expect("default sign \(required)", String(signs.contains(required)), "true")
             }
             expect("default S hit", GestureShape.bestMatch(drawnS, templates: parsed)?.sign ?? "nil", "S")
+
+            // U 型手势：下 → 右 → 上（∪），默认映射到「刷新页面」→ Cmd+R
+            expect("Sign U-shape", GestureSign.canonical("DOWN-RIGHT-UP"), "DRU")
+            var uPath: [CGPoint] = line(.init(x: 100, y: 100), .init(x: 100, y: 900))
+            uPath += line(.init(x: 100, y: 900), .init(x: 900, y: 900))
+            uPath += line(.init(x: 900, y: 900), .init(x: 900, y: 100))
+            expect("draw U letters", String(GestureRecognizer.letters(from: uPath)), "DRU")
+            expect("U shape hit", GestureShape.bestMatch(uPath, templates: parsed)?.sign ?? "nil", "DOWN-RIGHT-UP")
+            // 反向起笔（上→右→下）不能命中 U 型：方向型模板只认起笔顺序
+            var reverseU: [CGPoint] = line(.init(x: 100, y: 900), .init(x: 100, y: 100))
+            reverseU += line(.init(x: 100, y: 100), .init(x: 900, y: 100))
+            reverseU += line(.init(x: 900, y: 100), .init(x: 900, y: 900))
+            expect("reverse U letters", String(GestureRecognizer.letters(from: reverseU)), "URD")
+            expect("reverse U not U", String(GestureShape.bestMatch(reverseU, templates: parsed)?.sign == "DOWN-RIGHT-UP"), "false")
+
+            let rows = obj["MatchGlobal"] as? [[String: Any]] ?? []
+            if let uRow = rows.first(where: { ($0["Sign"] as? String) == "DOWN-RIGHT-UP" }) {
+                expect("U refresh valid", String(uRow["Valid"] as? Bool ?? false), "true")
+                let action = (uRow["Actions"] as? [[Any]])?.first?.map { "\($0)" }.joined(separator: " ") ?? "nil"
+                expect("U refresh action", action, "SendKeys Cmd+R")
+                expect("U refresh name", uRow["Name"] as? String ?? "nil", "刷新页面")
+            } else {
+                print("✗ 默认配置缺少 DOWN-RIGHT-UP")
+                failures += 1
+            }
 
             // 斜上/斜下是同一条线的正反两个方向，必须靠起笔顺序区分，
             // 不能用「反向也算命中」的 shapeDistance，否则 / DOWN 会被 / UP 抢答。
