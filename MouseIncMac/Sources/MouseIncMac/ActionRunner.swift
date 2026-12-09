@@ -389,6 +389,8 @@ final class ActionRunner {
     }
 
     /// 原版行为：窗口动作作用于鼠标指针所在的窗口，而不是当前前台窗口
+    private static let windowRoles: Set<String> = [kAXWindowRole, kAXSheetRole, "AXDialog"]
+
     private func windowUnderCursor() -> AXUIElement? {
         let pt = CGEvent(source: nil)?.location ?? .zero
         let system = AXUIElementCreateSystemWide()
@@ -399,16 +401,32 @@ final class ActionRunner {
             return nil
         }
         var el = ref
-        for _ in 0..<16 {
-            var role: CFTypeRef?
-            if AXUIElementCopyAttributeValue(el, kAXRoleAttribute as CFString, &role) == .success,
-               (role as? String) == kAXWindowRole {
-                return el
+        // 逐级向上找窗口角色。层级上限给到 32：WebView / Electron 的元素树很深，
+        // 原来的 16 层在部分应用里还没爬到窗口就放弃了。
+        for _ in 0..<32 {
+            var roleRef: CFTypeRef?
+            let role = (AXUIElementCopyAttributeValue(el, kAXRoleAttribute as CFString, &roleRef) == .success)
+                ? (roleRef as? String) : nil
+
+            if let role, Self.windowRoles.contains(role) { return el }
+            if role == kAXApplicationRole { break } // 到应用节点，说明光标在桌面或菜单栏
+
+            // 元素自己能报出所属窗口比逐级上溯更稳，先试这条路
+            var winRef: CFTypeRef?
+            if AXUIElementCopyAttributeValue(el, kAXWindowAttribute as CFString, &winRef) == .success,
+               let winRef {
+                let w = unsafeBitCast(winRef, to: AXUIElement.self)
+                var wr: CFTypeRef?
+                if AXUIElementCopyAttributeValue(w, kAXRoleAttribute as CFString, &wr) == .success,
+                   let wr, Self.windowRoles.contains(wr as? String ?? "") {
+                    return w
+                }
             }
-            var parent: CFTypeRef?
-            guard AXUIElementCopyAttributeValue(el, kAXParentAttribute as CFString, &parent) == .success,
-                  let parent else { break }
-            el = unsafeBitCast(parent, to: AXUIElement.self)
+
+            var parentRef: CFTypeRef?
+            guard AXUIElementCopyAttributeValue(el, kAXParentAttribute as CFString, &parentRef) == .success,
+                  let parentRef else { break }
+            el = unsafeBitCast(parentRef, to: AXUIElement.self)
         }
         return nil
     }
@@ -501,14 +519,9 @@ final class ActionRunner {
             let st = AXUIElementSetAttributeValue(win, kAXMinimizedAttribute as CFString, kCFBooleanTrue)
             Log.write("窗口动作 minimize status=\(st.rawValue)")
         case "close":
-            var btn: CFTypeRef?
-            if AXUIElementCopyAttributeValue(win, kAXCloseButtonAttribute as CFString, &btn) == .success,
-               let btn {
-                let st = AXUIElementPerformAction(unsafeBitCast(btn, to: AXUIElement.self), kAXPressAction as CFString)
-                Log.write("窗口动作 close status=\(st.rawValue)")
-            } else {
-                Log.write("窗口动作 close 失败：取不到关闭按钮")
-            }
+            closeWindow(win)
+        case "closeall":
+            closeAllWindows(win)
         case "top":
             setFrame(win, position: CGPoint(x: pos.x, y: axVisible.minY), size: size)
         case "center":
@@ -576,6 +589,70 @@ final class ActionRunner {
         } else {
             Log.write("窗口动作 zoom 失败：取不到 zoom 按钮")
         }
+    }
+
+    // MARK: - 关闭窗口
+
+    /// 关闭窗口：优先按下 AX 关闭按钮（语义正确，关的是鼠标下那个窗口），
+    /// 取不到/按不动时退回「激活该 App → 发 Cmd+W」。
+    /// Qt / Java / 自绘标题栏 / 部分全屏窗口不暴露 AXCloseButton，只能走退路。
+    private func closeWindow(_ win: AXUIElement) {
+        if pressCloseButton(win) {
+            Log.write("窗口动作 close 成功（AX 关闭按钮）")
+            return
+        }
+        let app = activateApp(of: win)
+        usleep(200_000) // 等窗口成为 key window，否则 Cmd+W 可能落到别的窗口
+        sendKeys("Cmd+W", keyDown: true, keyUp: true)
+        Log.write("窗口动作 close → 已发送 Cmd+W 兜底（\(app ?? "未知应用")）")
+    }
+
+    /// 关闭该 App 的所有普通窗口（原版 Closesimilar 的替代做法）
+    private func closeAllWindows(_ win: AXUIElement) {
+        var pid = pid_t(0)
+        guard AXUIElementGetPid(win, &pid) == .success else { return }
+        let appEl = AXUIElementCreateApplication(pid)
+        var listRef: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(appEl, kAXWindowsAttribute as CFString, &listRef) == .success,
+              let list = listRef as? [AXUIElement] else {
+            Log.write("窗口动作 closeall 失败：取不到窗口列表")
+            return
+        }
+        var closed = 0
+        for w in list where pressCloseButton(w) { closed += 1 }
+        Log.write("窗口动作 closeall 关闭 \(closed)/\(list.count) 个窗口")
+    }
+
+    /// 按下窗口左上角关闭按钮；取不到、被禁用、或按下返回失败都算没成功
+    @discardableResult
+    private func pressCloseButton(_ win: AXUIElement) -> Bool {
+        var btnRef: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(win, kAXCloseButtonAttribute as CFString, &btnRef) == .success,
+              let btnRef else { return false }
+        let btn = unsafeBitCast(btnRef, to: AXUIElement.self)
+
+        var enabledRef: CFTypeRef?
+        if AXUIElementCopyAttributeValue(btn, kAXEnabledAttribute as CFString, &enabledRef) == .success,
+           let n = enabledRef as? NSNumber, !n.boolValue {
+            return false
+        }
+        return AXUIElementPerformAction(btn, kAXPressAction as CFString) == .success
+    }
+
+    /// 把窗口所属应用切到前台，返回应用名
+    @discardableResult
+    private func activateApp(of win: AXUIElement) -> String? {
+        var pid = pid_t(0)
+        guard AXUIElementGetPid(win, &pid) == .success,
+              let app = NSRunningApplication(processIdentifier: pid) else { return nil }
+        if !app.isActive {
+            if #available(macOS 14.0, *) {
+                app.activate(from: .current, options: [])
+            } else {
+                app.activate(options: [.activateIgnoringOtherApps])
+            }
+        }
+        return app.localizedName
     }
 
     // MARK: - 内部

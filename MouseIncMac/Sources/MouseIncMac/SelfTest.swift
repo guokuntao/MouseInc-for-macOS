@@ -206,6 +206,24 @@ enum SelfTest {
                String(ActionRunner.shouldRestoreOnMaximize(alreadyMax: false, maximizedByUs: true, hasSavedFrame: true)),
                "false")
 
+        // 7.5 关闭窗口：老配置 Cmd+W 应被识别并迁移成 Window Close
+        expect("plain cmd+w", String(ConfigStore.isPlainCmdW([["SendKeys", "Cmd+W"]])), "true")
+        expect("plain cmd+w symbol", String(ConfigStore.isPlainCmdW([["SendKeys", "⌘W"]])), "true")
+        expect("not cmd+w (shift)", String(ConfigStore.isPlainCmdW([["SendKeys", "Cmd+Shift+W"]])), "false")
+        expect("not cmd+w (other key)", String(ConfigStore.isPlainCmdW([["SendKeys", "Cmd+T"]])), "false")
+        expect("not window close", String(ConfigStore.isPlainCmdW([["Window", "Close"]])), "false")
+        if let defObj = try? JSONSerialization.jsonObject(with: DefaultConfig.json.data(using: .utf8)!)
+            as? [String: Any],
+           let defRows = defObj["MatchGlobal"] as? [[String: Any]],
+           let closeRow = defRows.first(where: {
+               ($0["Sign"] as? String)?.uppercased() == "DOWN-RIGHT"
+           }) {
+            let action = (closeRow["Actions"] as? [[String]])?.first
+            expect("default close action", "\(action?[0] ?? "nil").\(action?[1] ?? "nil")", "Window.Close")
+        } else {
+            expect("default close action", "nil", "Window.Close")
+        }
+
         // 8. 音效：合成的 WAV 必须能被 NSSound 解码
         let soundData = SoundFeedback.selftestSoundData()
         expect("sound wav header", String(soundData.prefix(4) == Data("RIFF".utf8)), "true")

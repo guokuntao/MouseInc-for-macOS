@@ -32,6 +32,7 @@ final class ConfigStore {
             rawText = text
             migrateLegacyNamesLocked()
             migrateAddDefaultGesturesLocked()
+            migrateCloseGestureLocked()
             lock.unlock()
             loaded = true
             Log.write("config loaded: \(fileURL.path) (\(text.count) bytes)")
@@ -144,6 +145,48 @@ final class ConfigStore {
         Log.write("配置迁移：新增 U 型手势（下→右→上）→ 刷新页面")
     }
 
+    /// 老配置里「关闭窗口」是 `SendKeys Cmd+W`，但 Cmd+W 发给前台应用，
+    /// 有些应用压根不绑这个快捷键（Qt/Java/自绘窗口），于是「没反应」。
+    /// 改成 `Window Close`：走 AX 关闭按钮，失败再退回 Cmd+W。只做一次（MacCloseRev）。
+    private func migrateCloseGestureLocked() {
+        let rev = (root["MacCloseRev"] as? Int) ?? 0
+        guard rev < 1 else { return }
+        var rows = (root["MatchGlobal"] as? [[String: Any]]) ?? []
+        var changed = false
+        for i in rows.indices {
+            guard let sign = rows[i]["Sign"] as? String,
+                  sign.uppercased().replacingOccurrences(of: " ", with: "") == "DOWN-RIGHT",
+                  let name = rows[i]["Name"] as? String, name.contains("关闭窗口"),
+                  Self.isPlainCmdW(rows[i]["Actions"]) else { continue }
+            rows[i]["Actions"] = [["Window", "Close"]]
+            changed = true
+        }
+        root["MacCloseRev"] = 1
+        if changed {
+            root["MatchGlobal"] = rows
+            Log.write("配置迁移：「关闭窗口」由 Cmd+W 改为 Window Close（更可靠）")
+        }
+        if let data = try? JSONSerialization.data(withJSONObject: root, options: [.prettyPrinted, .sortedKeys]),
+           let text = String(data: data, encoding: .utf8) {
+            rawText = text
+            writeRaw()
+        }
+    }
+
+    /// 判断动作是否只有一条 `SendKeys Cmd+W`
+    static func isPlainCmdW(_ actions: Any?) -> Bool {
+        guard let list = actions as? [Any], list.count == 1,
+              let first = list.first as? [Any], first.count == 2,
+              let cmd = first[0] as? String, cmd.lowercased() == "sendkeys",
+              let key = first[1] as? String else { return false }
+        var s = key.uppercased()
+            .replacingOccurrences(of: "COMMAND", with: "CMD")
+            .replacingOccurrences(of: "⌘", with: "CMD+")   // ⌘W → CMD+W
+            .replacingOccurrences(of: " ", with: "")
+        s = s.replacingOccurrences(of: "CMD++", with: "CMD+")
+        return s == "CMD+W"
+    }
+
     // MARK: - 给设置界面的负载
 
     /// 与原版 WebSocket 协议一致：{ cfg, gestures, version, admin }
@@ -225,7 +268,7 @@ final class ConfigStore {
 }
 
 enum Version {
-    static let string = "3.0.0-mac"
+    static let string = "3.0.1-mac"
 }
 
 // MARK: - 默认配置
