@@ -596,15 +596,81 @@ final class ActionRunner {
     /// 关闭窗口：优先按下 AX 关闭按钮（语义正确，关的是鼠标下那个窗口），
     /// 取不到/按不动时退回「激活该 App → 发 Cmd+W」。
     /// Qt / Java / 自绘标题栏 / 部分全屏窗口不暴露 AXCloseButton，只能走退路。
+    /// 关闭窗口：**优先 Cmd+W**（原版语义，浏览器里关的是标签页），
+    /// 只有应用对 Cmd+W 毫无反应时，才退到 AX 关闭按钮。
+    ///
+    /// 判定「有没有反应」用两件事：
+    /// 1. 窗口是否已从应用的 AXWindows 里消失；
+    /// 2. 窗口指纹（标题 + 尺寸 + 两层子元素数量）是否变化——
+    ///    浏览器关标签页时窗口还在，只有界面变了，这种情况也算 Cmd+W 生效，
+    ///    否则会接着按关闭按钮，把整个窗口一起关掉。
     private func closeWindow(_ win: AXUIElement) {
-        if pressCloseButton(win) {
-            Log.write("窗口动作 close 成功（AX 关闭按钮）")
-            return
-        }
-        let app = activateApp(of: win)
-        usleep(200_000) // 等窗口成为 key window，否则 Cmd+W 可能落到别的窗口
+        // Cmd+W 只发给前台应用，先把窗口所属 App 切到前面，否则会关错 App 的窗口
+        var pid = pid_t(0)
+        let appWasActive = AXUIElementGetPid(win, &pid) == .success
+            ? (NSRunningApplication(processIdentifier: pid)?.isActive ?? false) : false
+        let app = activateApp(of: win) ?? "未知应用"
+        if !appWasActive { usleep(120_000) }
+
+        let before = windowFingerprint(win)
         sendKeys("Cmd+W", keyDown: true, keyUp: true)
-        Log.write("窗口动作 close → 已发送 Cmd+W 兜底（\(app ?? "未知应用")）")
+
+        // 给应用最多 400ms 处理，关掉窗口或界面发生变化都算成功
+        for _ in 0..<8 {
+            usleep(50_000)
+            if windowGone(win) {
+                Log.write("窗口动作 close 成功（Cmd+W，窗口已关闭 · \(app)）")
+                return
+            }
+            if windowFingerprint(win) != before {
+                Log.write("窗口动作 close 成功（Cmd+W，界面已变化 · \(app)）")
+                return
+            }
+        }
+
+        // Cmd+W 被应用忽略：改用窗口关闭按钮
+        if pressCloseButton(win) {
+            Log.write("窗口动作 close 成功（Cmd+W 无效 → AX 关闭按钮 · \(app)）")
+        } else {
+            Log.write("窗口动作 close 失败：Cmd+W 与 AX 关闭按钮都无效 · \(app)")
+        }
+    }
+
+    /// 窗口是否已经从应用的窗口列表里消失
+    private func windowGone(_ win: AXUIElement) -> Bool {
+        var pid = pid_t(0)
+        guard AXUIElementGetPid(win, &pid) == .success else { return true }
+        var ref: CFTypeRef?
+        let st = AXUIElementCopyAttributeValue(win, kAXRoleAttribute as CFString, &ref)
+        if st == .invalidUIElement || st == .cannotComplete { return true }
+        let appEl = AXUIElementCreateApplication(pid)
+        guard AXUIElementCopyAttributeValue(appEl, kAXWindowsAttribute as CFString, &ref) == .success,
+              let list = ref as? [AXUIElement] else { return false }
+        return !list.contains(where: { CFEqual($0, win) })
+    }
+
+    /// 窗口指纹：标题 + 尺寸 + 两层子元素数量，用来判断 Cmd+W 是否让界面发生了变化
+    private func windowFingerprint(_ win: AXUIElement) -> String {
+        var title = ""
+        var ref: CFTypeRef?
+        if AXUIElementCopyAttributeValue(win, kAXTitleAttribute as CFString, &ref) == .success,
+           let s = ref as? String { title = s }
+        var pos = CGPoint.zero, size = CGSize.zero
+        readFrame(win, pos: &pos, size: &size)
+        var counts: [Int] = []
+        if let kids = axChildren(win) {
+            counts.append(kids.count)
+            for k in kids.prefix(16) {
+                counts.append(axChildren(k)?.count ?? -1)
+            }
+        }
+        return "\(title)|\(Int(size.width))x\(Int(size.height))|\(counts)"
+    }
+
+    private func axChildren(_ el: AXUIElement) -> [AXUIElement]? {
+        var ref: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(el, kAXChildrenAttribute as CFString, &ref) == .success else { return nil }
+        return ref as? [AXUIElement]
     }
 
     /// 关闭该 App 的所有普通窗口（原版 Closesimilar 的替代做法）

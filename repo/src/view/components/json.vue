@@ -356,7 +356,7 @@ const actions = ref([
       { value: 'Maximize', label: '最大化 / 再次触发恢复' },
       { value: 'Restore', label: '还原窗口' },
       { value: 'Minimize', label: '最小化' },
-      { value: 'Close', label: '关闭窗口' },
+      { value: 'Close', label: '关闭窗口（优先 Cmd+W）' },
       { value: 'CloseAll', label: '关闭该应用全部窗口' },
       { value: 'Top', label: '置顶' },
       { value: 'Center', label: '居中' }

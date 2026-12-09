@@ -268,7 +268,7 @@ final class ConfigStore {
 }
 
 enum Version {
-    static let string = "3.0.1-mac"
+    static let string = "3.0.2-mac"
 }
 
 // MARK: - 默认配置
