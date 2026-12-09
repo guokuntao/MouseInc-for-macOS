@@ -33,6 +33,7 @@ final class ConfigStore {
             migrateLegacyNamesLocked()
             migrateAddDefaultGesturesLocked()
             migrateCloseGestureLocked()
+            migrateBrowserCmdWLocked()
             lock.unlock()
             loaded = true
             Log.write("config loaded: \(fileURL.path) (\(text.count) bytes)")
@@ -173,6 +174,69 @@ final class ConfigStore {
         }
     }
 
+    /// 浏览器里 `Cmd+W` 关的是标签页，而 `Window Close` 按的是窗口关闭按钮（会关掉整个窗口）。
+    /// 所以把「关标签页 → Cmd+W」补进「自定义匹配 / 浏览器」这组特殊动作里，
+    /// 只有这组应用用 Cmd+W，其它应用仍然走默认的 Window Close。用 `MacCmdWRev` 只补一次。
+    private func migrateBrowserCmdWLocked() {
+        let rev = (root["MacCmdWRev"] as? Int) ?? 0
+        guard rev < 1 else { return }
+
+        guard let defaultGroup = (Self.parsedDefault["MatchCustom"] as? [[String: Any]])?
+            .first(where: { ($0["Name"] as? String)?.contains("浏览器") == true }),
+              let defaultList = defaultGroup["List"] as? [[String: Any]],
+              let defaultMatch = defaultGroup["Match"] as? [String],
+              let closeRow = defaultList.first(where: { ($0["Sign"] as? String) == "DOWN-RIGHT" })
+        else { return }
+
+        var groups = (root["MatchCustom"] as? [[String: Any]]) ?? []
+        var changed = false
+
+        // 找「浏览器」组；老配置里没有这组时直接整组补上
+        var index = groups.firstIndex { g in
+            (g["Name"] as? String)?.contains("浏览器") == true
+                || ((g["Match"] as? [String])?.contains("Safari") ?? false)
+        }
+        if index == nil {
+            groups.append(defaultGroup)
+            index = groups.count - 1
+            changed = true
+        }
+        guard let i = index else { return }
+
+        var group = groups[i]
+
+        // 1. 补「关闭标签页 → Cmd+W」；已存在同名符号就尊重用户的设置
+        var list = (group["List"] as? [[String: Any]]) ?? []
+        if !list.contains(where: { ($0["Sign"] as? String)?.uppercased() == "DOWN-RIGHT" }) {
+            list.insert(closeRow, at: 0)
+            group["List"] = list
+            changed = true
+        }
+
+        // 2. 补新版内置的浏览器名与 bundle id，只加缺的
+        var match = (group["Match"] as? [String]) ?? []
+        let existing = Set(match.map { $0.lowercased() })
+        let missing = defaultMatch.filter { !existing.contains($0.lowercased()) }
+        if !missing.isEmpty {
+            match.append(contentsOf: missing)
+            group["Match"] = match
+            changed = true
+        }
+
+        groups[i] = group
+        root["MatchCustom"] = groups
+        root["MacCmdWRev"] = 1
+
+        if changed {
+            Log.write("配置迁移：「自定义匹配 / 浏览器」新增「关闭标签页 → Cmd+W」")
+        }
+        if let data = try? JSONSerialization.data(withJSONObject: root, options: [.prettyPrinted, .sortedKeys]),
+           let text = String(data: data, encoding: .utf8) {
+            rawText = text
+            writeRaw()
+        }
+    }
+
     /// 判断动作是否只有一条 `SendKeys Cmd+W`
     static func isPlainCmdW(_ actions: Any?) -> Bool {
         guard let list = actions as? [Any], list.count == 1,
@@ -268,7 +332,7 @@ final class ConfigStore {
 }
 
 enum Version {
-    static let string = "3.0.2-mac"
+    static let string = "3.0.3-mac"
 }
 
 // MARK: - 默认配置
@@ -641,8 +705,12 @@ enum DefaultConfig {
         {
             "Name": "浏览器",
             "Match": ["Safari", "Google Chrome", "Firefox", "Microsoft Edge", "Arc", "Chromium", "Brave Browser",
-                      "com.apple.Safari", "com.google.Chrome", "org.mozilla.firefox", "com.microsoft.edgemac"],
+                      "Vivaldi", "Opera", "com.apple.Safari", "com.google.Chrome", "org.mozilla.firefox",
+                      "com.microsoft.edgemac", "company.thebrowser.Browser", "com.brave.Browser",
+                      "com.vivaldi.Vivaldi", "com.operasoftware.Opera"],
             "List": [
+                { "Valid": true, "Sign": "DOWN-RIGHT", "Name": "关闭标签页",
+                  "Actions": [["SendKeys", "Cmd+W"]] },
                 { "Valid": true, "Sign": "UP", "Name": "页面顶部", "Actions": [["SendKeys", "Cmd+Up"]] },
                 { "Valid": true, "Sign": "DOWN", "Name": "页面底部", "Actions": [["SendKeys", "Cmd+Down"]] }
             ]

@@ -116,6 +116,22 @@ enum SelfTest {
         if let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
             expect("default cfg keys", String(obj.keys.count >= 20), "true")
             expect("MatchGlobal count", String((obj["MatchGlobal"] as? [Any])?.count ?? 0), "35")
+
+            // 特殊动作（自定义匹配）：浏览器里关闭 = 关标签页 → Cmd+W，
+            // 其它应用不在这组里，仍然走全局的 Window Close
+            let custom = obj["MatchCustom"] as? [[String: Any]] ?? []
+            let browser = custom.first { ($0["Name"] as? String)?.contains("浏览器") == true }
+            expect("browser custom group", String(browser != nil), "true")
+            let browserList = browser?["List"] as? [[String: Any]] ?? []
+            let browserClose = browserList.first { ($0["Sign"] as? String) == "DOWN-RIGHT" }
+            expect("browser close = cmd+w", String(ConfigStore.isPlainCmdW(browserClose?["Actions"])), "true")
+            let browserMatch = browser?["Match"] as? [String] ?? []
+            expect("browser match has Safari", String(browserMatch.contains("Safari")), "true")
+            expect("browser match has Arc", String(browserMatch.contains("Arc")), "true")
+            let globalClose = (obj["MatchGlobal"] as? [[String: Any]] ?? [])
+                .first { ($0["Sign"] as? String) == "DOWN-RIGHT" }
+            let globalActs = globalClose?["Actions"] as? [[String]] ?? []
+            expect("global close = Window Close", globalActs.first?.joined(separator: " ") ?? "", "Window Close")
             let preview = GesturePreview.map(for: obj)
             expect("preview has UP", String(preview["UP"]?.hasPrefix("data:image/svg+xml;base64,") ?? false), "true")
             expect("preview placeholder", String(preview["placeholder"] != nil), "true")
